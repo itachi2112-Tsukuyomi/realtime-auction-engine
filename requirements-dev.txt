@@ -1,0 +1,7 @@
+-r requirements.txt
+pytest>=8
+httpx>=0.27
+aiohttp>=3.9
+locust>=2.24
+websocket-client>=1.7
+requests>=2.31

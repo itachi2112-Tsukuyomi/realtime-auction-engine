@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Live auction</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #1d1d1f; }
+  h1 { font-size: 1.4rem; margin-bottom: .25rem; }
+  .price { font-size: 2.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .muted { color: #6e6e73; }
+  form, .row { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .75rem 0; }
+  input { padding: .45rem .6rem; border: 1px solid #c7c7cc; border-radius: 6px; width: 9rem; }
+  button { padding: .5rem .9rem; border: 0; border-radius: 6px; background: #0a66c2; color: #fff; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-variant-numeric: tabular-nums; }
+  td, th { text-align: left; padding: .35rem .25rem; border-bottom: 1px solid #e5e5ea; }
+  .closed { color: #b3261e; font-weight: 600; }
+  #msg { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<h1>Real-Time Auction Engine</h1>
+<p class="muted">Bids are placed over HTTP; every accepted bid is pushed to all watchers over a WebSocket.</p>
+
+<form id="pick">
+  <label>Auction id <input id="auctionId" type="number" min="1" required></label>
+  <button>Watch</button>
+  <button type="button" id="create">Create a 5-minute demo auction</button>
+</form>
+
+<div id="view" hidden>
+  <h2 id="title"></h2>
+  <div class="price" id="price"></div>
+  <div class="muted" id="meta"></div>
+  <form id="bid">
+    <label>Bidder id <input id="bidder" type="number" min="1" required></label>
+    <label>Amount <input id="amount" type="number" step="0.01" min="0" required></label>
+    <button>Place bid</button>
+  </form>
+  <div id="msg"></div>
+  <table><thead><tr><th>Version</th><th>Bidder</th><th>Amount</th><th>Latency</th></tr></thead><tbody id="log"></tbody></table>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let ws, state = {};
+
+function render() {
+  $("title").textContent = state.title ?? "";
+  $("price").textContent = "₹" + Number(state.current_price).toLocaleString("en-IN", {minimumFractionDigits: 2});
+  $("meta").innerHTML = state.status === "closed"
+    ? `<span class="closed">Closed</span> · winner bidder ${state.winner_bidder_id ?? "none"}`
+    : `Open until ${new Date(state.ends_at).toLocaleTimeString()} · next bid ≥ ₹${state.minimum_next_bid} · version ${state.version}`;
+}
+
+function watch(id) {
+  if (ws) ws.close();
+  $("log").innerHTML = "";
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/auctions/${id}`);
+  ws.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === "snapshot") { state = ev; $("view").hidden = false; render(); return; }
+    if (ev.version <= state.version) return;           // older than the snapshot
+    if (ev.type === "bid") {
+      Object.assign(state, {current_price: ev.amount, version: ev.version, leading_bidder_id: ev.bidder_id,
+        minimum_next_bid: (Number(ev.amount) + Number(state.min_increment)).toFixed(2)});
+      const row = `<tr><td>${ev.version}</td><td>${ev.bidder_id}</td><td>₹${ev.amount}</td>
+        <td>${Math.max(0, Date.now() - ev.published_at * 1000).toFixed(0)} ms</td></tr>`;
+      $("log").insertAdjacentHTML("afterbegin", row);
+    } else if (ev.type === "closed") {
+      Object.assign(state, {status: "closed", version: ev.version, winner_bidder_id: ev.winner_bidder_id});
+    }
+    render();
+  };
+  ws.onclose = (e) => { if (e.code === 4404) $("msg").textContent = "No such auction."; };
+}
+
+$("pick").onsubmit = (e) => { e.preventDefault(); watch($("auctionId").value); };
+$("create").onclick = async () => {
+  const a = await (await fetch("/auctions", {method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({title: "Demo lot", starting_price: "100.00", min_increment: "5.00", duration_seconds: 300})})).json();
+  const b = await (await fetch("/bidders", {method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({name: "you"})})).json();
+  $("auctionId").value = a.id; $("bidder").value = b.id; watch(a.id);
+};
+$("bid").onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await fetch(`/auctions/${state.id}/bids`, {method: "POST", headers: {"content-type": "application/json"},
+    body: JSON.stringify({bidder_id: Number($("bidder").value), amount: $("amount").value})});
+  const body = await r.json();
+  $("msg").textContent = body.accepted ? `Accepted (version ${body.version})` : `Rejected: ${body.detail}`;
+};
+</script>
+</body>
+</html>
